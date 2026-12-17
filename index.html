@@ -1,101 +1,69 @@
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Hudl Live Fullscreen</title>
-  <!-- Google Font -->
-  <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;700&display=swap" rel="stylesheet">
+
   <style>
+    * {
+      box-sizing: border-box;
+    }
+
     html, body {
       margin: 0;
       padding: 0;
       width: 100%;
       height: 100%;
-      background-color: #2e376c;
       overflow: hidden;
+      background: #000;
     }
-    #wrapper {
-      width: 1920px;
-      height: 1080px;
-      transform-origin: top left;
-      position: absolute;
-      top: 0;
-      left: 0;
-      background-color: #2e376c;
-    }
-    iframe {
-      width: 1920px;
-      height: 1080px;
-      border: none;
-    }
-    .overlay-text {
-      position: absolute;
-      bottom: 40px;
+
+    #broadcast-frame {
+      position: fixed;
+      inset: 0;
       width: 100%;
-      text-align: center;
-      font-family: 'Montserrat', sans-serif;
-      font-size: 48px;
-      font-weight: 700;
-      color: #fff;
-      text-shadow: 2px 2px 8px rgba(0,0,0,0.7);
-      pointer-events: none; /* avoid clicks blocking video */
-    }
-    .overlay-text a {
-      color: #4da6ff;
-      text-decoration: none;
-      font-weight: 700;
-      pointer-events: auto;
-    }
-    .overlay-text a:hover {
-      text-decoration: underline;
+      height: 100%;
+      border: 0;
+      display: block;
+      background: #000;
     }
   </style>
 </head>
+
 <body>
-  <div id="wrapper">
-    <iframe id="broadcast-frame"
-      src=""
-      allow="autoplay; fullscreen"
-      scrolling="no">
-    </iframe>
-    <div class="overlay-text" id="overlay-text">
-      Live Now |
-      <a href="https://www.westfieldstateowls.com/HudlPT" target="_blank" rel="noopener">
-        #LetsGoOwls
-      </a>
-    </div>
-  </div>
+
+  <iframe
+    id="broadcast-frame"
+    src=""
+    allow="autoplay; fullscreen"
+    scrolling="no">
+  </iframe>
 
   <script>
     // ---- CONFIG ----
-    const CSV_URL = 'schedule.csv';       // schedule file, same repo/folder
-    const SCHEDULE_REFRESH_MS = 5 * 60 * 1000; // re-fetch CSV every 5 minutes
-    const SELECTION_CHECK_MS = 30 * 1000;      // re-evaluate which event to show every 30s
 
-    let schedule = [];       // parsed events: {id, title, start, end}
+    const CSV_URL = 'schedule.csv';
+    const SCHEDULE_REFRESH_MS = 5 * 60 * 1000;
+    const SELECTION_CHECK_MS = 30 * 1000;
+    const EVENT_DURATION_MS = 3 * 60 * 60 * 1000;
+
+    let schedule = [];
     let currentEventId = null;
 
     const frame = document.getElementById('broadcast-frame');
-    const overlayText = document.getElementById('overlay-text');
 
-    // ---- Wrapper scaling for signage displays ----
-    function scaleWrapper() {
-      const scaleX = window.innerWidth / 1920;
-      const scaleY = window.innerHeight / 1080;
-      const scale = Math.min(scaleX, scaleY);
-      document.getElementById('wrapper').style.transform = `scale(${scale})`;
-    }
-    window.addEventListener('resize', scaleWrapper);
-    scaleWrapper();
+    // ---- CSV PARSING ----
 
-    // ---- CSV parsing (handles quoted fields and empty fields correctly) ----
     function splitCSVLine(line) {
       const result = [];
       let cur = '';
       let inQuotes = false;
+
       for (let i = 0; i < line.length; i++) {
         const char = line[i];
+
         if (char === '"') {
           if (inQuotes && line[i + 1] === '"') {
             cur += '"';
@@ -110,32 +78,50 @@
           cur += char;
         }
       }
+
       result.push(cur.trim());
       return result;
     }
 
     function parseCSV(text) {
       const lines = text.trim().split(/\r?\n/);
-      const headers = splitCSVLine(lines[0]).map(h => h.toLowerCase());
+      const headers = splitCSVLine(lines[0])
+        .map(h => h.toLowerCase());
+
       const rows = [];
+
       for (let i = 1; i < lines.length; i++) {
         if (!lines[i].trim()) continue;
+
         const cells = splitCSVLine(lines[i]);
         const row = {};
+
         headers.forEach((h, idx) => {
           row[h] = cells[idx] || '';
         });
+
         rows.push(row);
       }
+
       return rows;
     }
 
+    // ---- LOAD SCHEDULE ----
+
     async function loadSchedule() {
       try {
-        const res = await fetch(`${CSV_URL}?t=${Date.now()}`, { cache: 'no-store' });
-        if (!res.ok) throw new Error(`CSV fetch failed: ${res.status}`);
+        const res = await fetch(
+          `${CSV_URL}?t=${Date.now()}`,
+          { cache: 'no-store' }
+        );
+
+        if (!res.ok) {
+          throw new Error(`CSV fetch failed: ${res.status}`);
+        }
+
         const text = await res.text();
         const rows = parseCSV(text);
+
         schedule = rows
           .filter(r => r.id && r.start)
           .map(r => ({
@@ -144,51 +130,62 @@
             start: new Date(r.start.trim())
           }))
           .filter(r => !isNaN(r.start.getTime()));
+
         updateSelection();
+
       } catch (err) {
         console.error('Failed to load schedule.csv', err);
       }
     }
-function pickEvent() {
-  const now = new Date();
-  const sorted = [...schedule].sort((a, b) => a.start - b.start);
 
-  const BUFFER_MS = 3 * 60 * 60 * 1000;
+    // ---- SELECT EVENT ----
 
-  for (const event of sorted) {
-    const eventEnd = new Date(event.start.getTime() + BUFFER_MS);
+    function pickEvent() {
+      const now = new Date();
 
-    // Show the event if we're still within its 3-hour window
-    if (now >= event.start && now < eventEnd) {
-      return event;
+      const sorted = [...schedule]
+        .sort((a, b) => a.start - b.start);
+
+      for (const event of sorted) {
+        const eventEnd = new Date(
+          event.start.getTime() + EVENT_DURATION_MS
+        );
+
+        if (now >= event.start && now < eventEnd) {
+          return event;
+        }
+
+        if (event.start > now) {
+          return event;
+        }
+      }
+
+      return null;
     }
 
-    // Otherwise show the next upcoming event
-    if (event.start > now) {
-      return event;
-    }
-  }
-
-  return null;
-}
+    // ---- UPDATE DISPLAY ----
 
     function updateSelection() {
       const event = pickEvent();
-      if (!event) return; // no schedule data at all; leave iframe as-is
+
+      if (!event) return;
 
       if (event.id !== currentEventId) {
         currentEventId = event.id;
-        frame.src = `https://vcloud.hudl.com/broadcast/embed/${event.id}?autoplay=1`;
-      }
 
-      overlayText.innerHTML = `${event.title ? event.title + ' — ' : ''}Live Now | ` +
-        `<a href="https://www.westfieldstateowls.com/HudlPT" target="_blank" rel="noopener">#LetsGoOwls</a>`;
+        frame.src =
+          `https://vcloud.hudl.com/broadcast/embed/${event.id}?autoplay=1`;
+      }
     }
 
-    // ---- Init ----
+    // ---- INITIALIZATION ----
+
     loadSchedule();
+
     setInterval(loadSchedule, SCHEDULE_REFRESH_MS);
     setInterval(updateSelection, SELECTION_CHECK_MS);
+
   </script>
+
 </body>
 </html>
